@@ -1,0 +1,18 @@
+[project]
+name = "hepsijet-logistics-optimization"
+version = "0.1.0"
+description = "TEKNOFEST 2026 line-haul logistics optimization (curated public subset)"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "openpyxl>=3.1",
+    "lightgbm>=4.3",
+    "scikit-learn>=1.4",
+    "ortools>=9.10",
+    "python-calamine>=0.8.2",
+    "xlsxwriter>=3.2.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
