@@ -4,7 +4,7 @@ ML demand forecasting plus capacity-aware vehicle planning for a national parcel
 
 **Result:** 4th in Turkey in the final of the TEKNOFEST 2026 *AI-Supported Logistics Trunk Line Optimization* competition (500+ applicants). Team **Ayzek GraphSentinel**.
 
-> This is a curated public subset of a private team repository. Competition data (demand history, vehicle tariffs, lane matrices, capacities) is **not included**, so the code does not run out of the box. The core planner is co-authored and omitted (see [Credits](#credits)).
+> This is a curated public subset of a private team repository. Competition data (demand history, vehicle tariffs, lane matrices, capacities) is **not included**, so the code does not run out of the box. The planner is co-authored with Ehlinaz Gümüş and included with her permission (see [Credits](#credits)).
 
 ## Problem
 
@@ -86,10 +86,12 @@ src/adv/              advanced + final stage
   input.py            fault-tolerant demand-file parser (final round input contract)
   model.py            time + cost model: legs, milk-run legs, SLA penalty
   forecast.py         LightGBM demand forecast + backtest
-  plan.py             Plan / capacity-ledger types only (planner omitted)
+  plan.py             constructive planner + local search (co-authored)
+  pipeline.py         forecast → plan → validate → export
   validate.py         independent plan validator
   export.py           spec-exact Excel output (16-column transport plan)
 src/mvp/              MVP stage: haversine distances, CP-SAT vehicle mix, LightGBM forecast
+main.py               final-round entry point: demand file → transport plan → schema self-check
 tests/test_core.py    MVP unit tests (need the competition data files)
 ```
 
@@ -110,6 +112,6 @@ Team captain; my focus was optimisation, the planning algorithm and validation. 
   - full-truck carve-out
   - rental dual-slot loading improvements
 
-  She also built the live demo server, the decision-support dashboard and the final presentation. Her code is not included here.
+  Her planner code is included with her permission. She also built the live demo server, the decision-support dashboard and the final presentation, which are not included here.
 - Advisor: Asst. Prof. Dr. Sema Servi.
 - Built within AYZEK, the Selçuk University AI & Algorithms Community.
