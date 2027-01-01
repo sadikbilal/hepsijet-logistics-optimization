@@ -1,17 +1,21 @@
 """Gelişmiş aşama doğrulama — kısıtları ve maliyeti plandan bağımsız yeniden hesaplar.
 
 Hard kısıtlar (ihlal = diskalifikasyon): elleçleme kapasitesi, tır kapasitesi, araç desi
-kapasitesi, kiralık kuralları (sadece kendi hattı, tek bacak, her gün zorunlu çıkış).
+kapasitesi, kiralık kuralları (sadece kendi hattı, tek bacak, her gün zorunlu çıkış),
+talep akışı (release saati, doğru hat, tam teslim) ve araç zincirinin tutarlılığı.
 """
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import timedelta
 
 import pandas as pd
 
 from .data import AdvData, HANDLING_MIN_PER_DESI
 from .model import build_leg, release_dt, sla_penalty
 from .plan import Plan
+
+_TOL = timedelta(seconds=1)
 
 
 def validate(data: AdvData, plan: Plan, demand: pd.DataFrame) -> dict:
@@ -59,6 +63,50 @@ def validate(data: AdvData, plan: Plan, demand: pd.DataFrame) -> dict:
             if got < r.adet:
                 errors.append(f"Kiralık eksik çıkış {r.cikis}->{r.varis} {r.arac} {day}: {got}<{r.adet}")
 
+    # 4b) kiralık araç tek bacak yapar
+    legs_of = defaultdict(list)
+    for l in plan.legs:
+        legs_of[l.vehicle_id].append(l)
+    for vid, legs in legs_of.items():
+        if legs[0].kiralik and len(legs) > 1:
+            errors.append(f"Kiralık birden çok bacak {vid}")
+
+    # 4c) talep akışı: her talep kendi çıkışından, release saatinden sonra yüklenir ve
+    #     tamamı kendi varışında iner; araç zinciri yer ve zaman olarak tutarlıdır
+    info = {r.talep_id: (r.cikis, r.varis, release_dt(r.tarih, r.saat), float(r.desi))
+            for r in demand.itertuples(index=False)}
+    delivered = defaultdict(float)
+    for vid, legs in legs_of.items():
+        first = legs[0]
+        loading = first.dep - timedelta(minutes=first.cikis_ell_min, hours=first.wait_h)
+        aboard = sum(p.desi for l in legs for p in l.dropped)
+        for prev, nxt in zip(legs, legs[1:]):
+            if prev.d != nxt.o or nxt.dep < prev.arr - _TOL:
+                errors.append(f"Kopuk araç zinciri {vid}: {prev.o}->{prev.d} / {nxt.o}->{nxt.d}")
+        for l in legs:
+            if abs(l.load - aboard) > 1e-3:
+                errors.append(f"Bacak yükü tutarsız {vid} {l.o}->{l.d}: {l.load:.0f}≠{aboard:.0f}")
+            handled = (l.cikis_ell_min + l.varis_ell_min) / HANDLING_MIN_PER_DESI
+            expected = sum(p.desi for p in l.dropped) + (aboard if l is first else 0.0)
+            if abs(handled - expected) > 1e-3:
+                errors.append(f"Elleçleme süresi tutarsız {vid} {l.o}->{l.d}")
+            hours = l.wait_h * (l is not first) + l.travel_h + l.varis_ell_min / 60
+            if (abs((l.arr - l.dep).total_seconds() / 3600 - hours) > 1e-3
+                    or abs(l.travel_h - data.travel_h(l.o, l.d, l.arac)) > 1e-9):
+                errors.append(f"Bacak süresi tutarsız {vid} {l.o}->{l.d}")
+            for p in l.dropped:
+                o, d, release, _desi = info[p.talep_id]
+                if o != first.o or d != l.d:
+                    errors.append(f"Yanlış hat {p.talep_id}: {first.o}->{l.d}")
+                if loading < release - _TOL:
+                    errors.append(f"Talep hazır olmadan yüklenmiş {p.talep_id} {vid}")
+                delivered[p.talep_id] += p.desi
+                aboard -= p.desi
+    if plan.deferred_desi <= 1e-6:
+        for pid, (_o, _d, _release, desi) in info.items():
+            if abs(delivered[pid] - desi) > 1e-2:
+                errors.append(f"Eksik/fazla teslim {pid}: {delivered[pid]:.1f}≠{desi:.1f}")
+
     # 5) maliyet yeniden hesap (op) ve SLA
     op = 0.0
     for l in plan.legs:
@@ -66,10 +114,10 @@ def validate(data: AdvData, plan: Plan, demand: pd.DataFrame) -> dict:
         usage_h = l.cikis_ell_min / 60 + l.wait_h + l.travel_h + l.varis_ell_min / 60
         op += veh.hourly(l.kiralik) * usage_h + data.km(l.o, l.d) * veh.per_km(l.kiralik)
     sla = 0.0
-    for orig_id, pl in plan.pieces_of.items():
-        dl = plan.deadline[orig_id]
-        for piece, leg in pl:
-            sla += sla_penalty(piece.desi, dl, leg.arr)
+    for l in plan.legs:
+        for p in l.dropped:
+            o, d, release, _desi = info[p.talep_id]
+            sla += sla_penalty(p.desi, release + timedelta(days=data.sla_gun(o, d)), l.arr)
 
     # 6) talep muhasebesi: taşınan + ertelenen = toplam
     total_demand = float(demand["desi"].sum())

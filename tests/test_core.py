@@ -1,10 +1,13 @@
 """Çekirdek doğruluk testleri."""
-import math
+import pytest
 
 from src.mvp.costing import rental_cost, spot_cost
-from src.mvp.data_loader import Vehicle, load_all
+from src.mvp.data_loader import DATA_DIR, Vehicle, load_all
 from src.mvp.distance import haversine
 from src.mvp.optimize import _choose_spot, solve_route_day
+
+needs_data = pytest.mark.skipif(
+    not (DATA_DIR / "koordinatlar.xlsx").exists(), reason="yarışma verisi paylaşılmıyor")
 
 
 def test_haversine_known_distance():
@@ -19,6 +22,7 @@ def test_cost_functions():
     assert spot_cost(v, 100) == 11700 + 25 * 100
 
 
+@needs_data
 def test_choose_spot_covers_demand():
     veh = load_all().vehicles
     counts = _choose_spot(30000, 200, veh)
@@ -26,6 +30,7 @@ def test_choose_spot_covers_demand():
     assert cap >= 30000
 
 
+@needs_data
 def test_route_day_rental_mandatory_and_capacity():
     data = load_all()
     veh = data.vehicles
@@ -38,6 +43,7 @@ def test_route_day_rental_mandatory_and_capacity():
     assert cost > 0
 
 
+@needs_data
 def test_spot_min_fill_for_large_demand():
     data = load_all()
     rows, _ = solve_route_day(None, "Mersin", "Eskişehir", 50000,

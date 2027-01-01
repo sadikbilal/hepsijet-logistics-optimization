@@ -6,9 +6,13 @@ Sadece OPTİMİZASYON adımını koşar (Bölüm 2) — talep tahmini modülü �
 import bile edilmez.
 
 Akış:  talep tablosu (Bölüm 4)  →  taşıma planı (Bölüm 5)  →  şema self-check
+
+Yapıcı plan, yarışmadan sonra eklenen iyileştirme aramasıyla 60 saniye boyunca ucuzlatılır.
+Süre `--improve-seconds` ile değişir; 0 verilirse yarışmada teslim edilen plan üretilir.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -19,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 from src.adv.data import load_all                                  # noqa: E402
 from src.adv.export import PLAN_COLUMNS, write_plan                # noqa: E402
+from src.adv.improve import improve_plan                       # noqa: E402
 from src.adv.input import load_demand, resolve_input_path          # noqa: E402
 from src.adv.plan import build_plan                                # noqa: E402
 from src.adv.validate import validate                              # noqa: E402
@@ -57,6 +62,10 @@ def check_schema(path: Path) -> None:
 
 def main() -> int:
     force_utf8_stdio()
+    parser = argparse.ArgumentParser(description="Haftalık taşıma planını üret.")
+    parser.add_argument("--improve-seconds", type=float, default=60.0,
+                        help="iyileştirme araması süresi (0: kapalı)")
+    args = parser.parse_args()
     t0 = time.perf_counter()
 
     input_path = resolve_input_path(ROOT)
@@ -70,6 +79,10 @@ def main() -> int:
           f"{demand['desi'].sum():,.0f} desi | dönem: {days[0]} → {days[-1]} ({len(days)} gün)")
 
     plan = build_plan(data, demand)
+    if args.improve_seconds > 0:
+        print(f"Yapıcı plan: {plan.total_cost:,.0f} TL | iyileştiriliyor "
+              f"({args.improve_seconds:.0f} s)")
+        plan = improve_plan(data, plan, demand, args.improve_seconds)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = write_plan(plan, OUT_FILE)
@@ -84,7 +97,7 @@ def main() -> int:
         print(f"  ihlal: {e}", file=sys.stderr)
     print(f"Çıktı: {path}")
     print(f"Süre: {runtime:.1f} s")
-    return 0
+    return 0 if res["ok"] else 1
 
 
 if __name__ == "__main__":
