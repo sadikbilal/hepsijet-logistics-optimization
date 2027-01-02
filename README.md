@@ -4,7 +4,7 @@ ML demand forecasting plus capacity-aware vehicle planning for a national parcel
 
 **Result:** 4th in Turkey in the final of the TEKNOFEST 2026 *AI-Supported Logistics Trunk Line Optimization* competition (500+ applicants). Team **Ayzek GraphSentinel**.
 
-> This is a curated public subset of a private team repository. Competition data (demand history, vehicle tariffs, lane matrices, capacities) is **not included**, so the code does not run out of the box. The planner is co-authored with Ehlinaz Gümüş and included with her permission (see [Credits](#credits)).
+> This is a curated public subset of a private team repository. Competition data (demand history, vehicle tariffs, lane matrices, capacities) is **not included**, so the results below cannot be reproduced from this repo. A generator for made-up sample data is included, so the planner can still be run and tested. The planner is co-authored with Ehlinaz Gümüş and included with her permission (see [Credits](#credits)).
 
 ## Problem
 
@@ -45,7 +45,7 @@ flowchart LR
 2. **Cost and time model** (`src/adv/model.py`)
    - Each leg is load handling, then travel, then unload handling. Handling takes 0.01 min per desi.
    - SLA lateness is rounded up to the hour.
-3. **Planner** (co-authored, omitted). A solver-free constructive heuristic with two live capacity ledgers:
+3. **Planner** (co-authored). A solver-free constructive heuristic with two live capacity ledgers:
    - Mandatory rentals depart at 17:00 so they can carry both slots. Rental utilisation rose from 8 % to 37 %.
    - Interval point-cover merges each lane's demand windows into as few departures as the SLA allows.
    - Milk runs: each origin's daily destinations are chained with nearest-neighbour routing.
@@ -68,11 +68,29 @@ An earlier **MVP stage** (`src/mvp/`) used a LightGBM forecast plus an **OR-Tool
 - Consolidation cut cost by 42 % against direct-only shipping (≈ 20.8 M TL).
 - End-to-end runtime ≈ 8 s.
 
-## What we'd do differently
+## After the competition: spending the runtime on cost
 
-The jury's feedback in the final was that we had the fastest algorithm among the finalists and also the most expensive plan. Speed was never the scoring criterion; plan cost was. We optimised a fast greedy pipeline, while the teams ahead of us spent their runtime budget searching for cheaper plans. Next time:
-- treat the runtime limit as a budget to spend on improvement search (e.g. LNS over the constructive solution)
-- not treat runtime as a metric to minimise
+The jury's feedback in the final was that we had the fastest algorithm among the finalists and also the most expensive plan. Speed was never the scoring criterion; plan cost was. We had treated runtime as something to minimise instead of a budget to spend.
+
+`src/adv/improve.py` fixes that. It takes the constructive plan and runs a large neighborhood search with simulated annealing: pick a few related routes from one origin, remove some of their stops and put each one back where it costs least. It also uses two options the constructive planner leaves out:
+
+- trucks (Tır) can run multi-stop routes while the daily quota allows it
+- freight can move into the unused space of the mandatory rental vehicles
+
+Measured on the competition data, which is not in this repo:
+
+| Plan | Cost (M TL) | Change |
+|---|---|---|
+| Submitted in the final | 12.05 | |
+| + 10 s search | 9.15 – 9.29 | −23 to −24 % |
+| + 60 s search | 8.91 – 8.94 | −26 % |
+| + 300 s search | 8.77 – 8.88 | −26 to −27 % |
+
+Ranges cover three random seeds on one desktop CPU core. On two other rehearsal inputs, a busy week and a ten-day period, 60 s of search saved 29 %. Every plan passes the validator with 0 violations.
+
+These results came after the competition and did not count towards our ranking.
+
+The validator now also checks that freight is ready before it is loaded, that every shipment arrives in full at the right place, and that vehicle legs connect. This exposed a bug in the planner: on very busy days, overflow freight could leave before its release time. That is fixed, and the submitted plan is unchanged.
 
 ## Tech stack
 
@@ -87,12 +105,25 @@ src/adv/              advanced + final stage
   model.py            time + cost model: legs, milk-run legs, SLA penalty
   forecast.py         LightGBM demand forecast + backtest
   plan.py             constructive planner + local search (co-authored)
+  improve.py          improvement search (LNS) on top of the constructive plan
+  sample.py           made-up sample data for running and testing
   pipeline.py         forecast → plan → validate → export
   validate.py         independent plan validator
   export.py           spec-exact Excel output (16-column transport plan)
 src/mvp/              MVP stage: haversine distances, CP-SAT vehicle mix, LightGBM forecast
 main.py               final-round entry point: demand file → transport plan → schema self-check
-tests/test_core.py    MVP unit tests (need the competition data files)
+tests/test_adv.py     planner, search and validator tests on sample data
+tests/test_core.py    MVP unit tests (some need the competition data files)
+```
+
+## Running
+
+```bash
+pip install -e ".[dev]"
+python -m src.adv.sample               # write sample data to data/
+python main.py                         # plan + 60 s improvement search
+python main.py --improve-seconds 0     # constructive plan only
+pytest
 ```
 
 ## My role
@@ -103,6 +134,7 @@ Team captain; my focus was optimisation, the planning algorithm and validation. 
 - the MVP-stage CP-SAT optimizer
 - the base constructive planner: rental dispatch, consolidation and capacity ledgers
 - the test suite
+- the improvement search, added after the competition
 
 ## Credits
 

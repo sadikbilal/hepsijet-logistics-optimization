@@ -74,12 +74,15 @@ class Planner:
         self.milkrun = milkrun
         if ship_buffer_h is not None:
             self.SHIP_BUFFER_H = ship_buffer_h
+        self.MILKRUN_CAP = max(v.capacity for v in data.vehicles.values() if v.name != "Tır")
+        self.TIR_CARVE_MIN = data.vehicles["Tır"].capacity if "Tır" in data.vehicles else 0.0
         self.ledger = Ledger(data)
         self.legs: list[Leg] = []
         self._vid = 0
         # her orijinal talep_id -> [(piece, leg), ...] SLA hesabı ve suffix için
         self.pieces_of: dict = defaultdict(list)
         self.deadline: dict = {}   # orig talep_id -> deadline datetime
+        self.release: dict = {}    # orig talep_id -> release datetime
         self.deferred = 0.0
         self._overflow: list = []  # elleçleme kapasitesine sığmayan (o, dest, gün, pool)
 
@@ -153,12 +156,19 @@ class Planner:
         pool: [(talep_id, saat, desi), ...] (mutable). Dönüş: taşınamayan (ertelenen) desi."""
         cur_day = day
         guard = 0
+
+        def next_day() -> None:
+            """Ertesi güne geç; bekleyen yük artık günün başında yüklenebilir."""
+            nonlocal cur_day
+            cur_day += timedelta(days=1)
+            pool[:] = [(pid, self.EARLY_H, dz) for pid, _saat, dz in pool]
+
         while sum(p[2] for p in pool) > 1e-6 and guard < 80:
             guard += 1
             remaining = sum(p[2] for p in pool)
             head_o = self.ledger.handling_headroom(o, cur_day)
             if head_o <= 1e-6:
-                cur_day = cur_day + timedelta(days=1)
+                next_day()
                 continue
             allowed = self._allowed_types(o, d, cur_day, cur_day)
             biggest = allowed[0]
@@ -187,7 +197,7 @@ class Planner:
                     or self.ledger.handling_headroom(d, leg.arr.date()) < leg.load - 1e-6):
                 for p in pieces:
                     pool.append((p.talep_id, max_saat, p.desi))
-                cur_day = cur_day + timedelta(days=1)
+                next_day()
                 continue
             self.ledger.commit(leg)
             self.legs.append(leg)
@@ -300,10 +310,11 @@ class Planner:
 
     SHIP_BUFFER_H = 6.5   # SLA güven payı (op↔SLA dengesi; kiralık çift-slot sonrası
                           # süpürmeyle 6.25–6.5 platosu optimal, 6.5 seçildi)
-    TIR_CARVE_MIN = 22400.0  # tek-hedef akışta spot tır için min hacim (= dolu tır; kısmi
-                             # tır süpürmede kaybettirdi: kamyon alternatifi dedike sayılınca
-                             # kıyas yanlı, 16000 eşiği toplamı +10K kötüleştirdi)
-    MILKRUN_CAP = 12000.0  # uğrama aracı doldurma kapasitesi (Kamyon); non-tır
+    # TIR_CARVE_MIN ve MILKRUN_CAP araç verisinden türetilir (bkz. __init__).
+    # TIR_CARVE_MIN: tek-hedef akışta spot tır için min hacim = dolu tır. Kısmi tır süpürmede
+    # kaybettirdi: kamyon alternatifi dedike sayılınca kıyas yanlı, 16000 eşiği toplamı
+    # +10K kötüleştirdi.
+    # MILKRUN_CAP: uğrama aracı doldurma kapasitesi = en büyük non-tır araç.
 
     def _nn_order(self, o: str, dests: list[str]) -> list[str]:
         """O'dan başlayarak en yakın komşu sırası (milk-run rotası)."""
@@ -395,6 +406,14 @@ class Planner:
             overflow.append(stops.pop(bad))
         return stops, overflow
 
+    def _overflow_pool(self, day: date, pieces: list[Piece]) -> list:
+        """Taşan parçaları [(talep_id, saat, desi)] havuzuna çevir. O gün açılan talep kendi
+        release saatini korur; daha önce açılmış olanlar günün başında yüklenebilir."""
+        return [(p.talep_id,
+                 self.release[p.talep_id].hour
+                 if self.release[p.talep_id].date() == day else self.EARLY_H,
+                 p.desi) for p in pieces]
+
     def _emit_route(self, o: str, start: datetime, stops: list) -> None:
         """Rotayı kesinleştir: sırala, gerekiyorsa böl (SLA kazancı > ek araç op'u ise),
         leg'leri kurup ledger'a işle. Kapasiteye sığmayan duraklar ertelenmiş direkt
@@ -404,7 +423,7 @@ class Planner:
         stops, overflow = self._headroom_filter(o, start, stops)
         for dest, ps in overflow:
             self._overflow.append((o, dest, start.date(),
-                                   [(p.talep_id, self.EARLY_H, p.desi) for p in ps]))
+                                   self._overflow_pool(start.date(), ps)))
         if not stops:
             return
         stops = self._best_order(o, start, stops)
@@ -424,7 +443,7 @@ class Planner:
         stops, late_overflow = self._headroom_filter(o, start, stops)
         for dest, ps in late_overflow:
             self._overflow.append((o, dest, start.date(),
-                                   [(p.talep_id, self.EARLY_H, p.desi) for p in ps]))
+                                   self._overflow_pool(start.date(), ps)))
         if not stops:
             return
         load = sum(p.desi for _d, ps in stops for p in ps)
@@ -541,6 +560,7 @@ class Planner:
         # deadline tablosu
         for r in demand.itertuples(index=False):
             self.deadline[r.talep_id] = deadline_dt(self.data, r.cikis, r.varis, r.tarih, r.saat)
+            self.release[r.talep_id] = release_dt(r.tarih, r.saat)
 
         # hat-gün havuzu (kiralık pass için)
         lane_day: dict = defaultdict(list)
